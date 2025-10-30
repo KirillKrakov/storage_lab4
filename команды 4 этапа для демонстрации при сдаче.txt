@@ -1,0 +1,48 @@
+psql -h pgpool-client -U buddy -d postgres
+psql -U buddy -p 5433 -d postgres
+SELECT * FROM orders;
+SHOW pool_nodes;
+INSERT INTO orders (customer_name, total_amount) VALUES ('Customer 3', 300.00);
+
+postgres-master:
+chmod +x /tmp/2_step.sh && /tmp/2_step.sh
+
+postgres-standby:
+su postgres -c '
+    export PATH=/usr/lib/postgresql/14/bin:\$PATH
+    pg_ctl -D /var/lib/postgresql/database promote
+'
+
+postgres-master:
+chmod +x /tmp/3_step.sh && /tmp/3_step.sh
+
+pgpool-client:
+pg_md5 123456 # результат: e10adc3949ba59abbe56e057f20f883e
+echo "pgpool:e10adc3949ba59abbe56e057f20f883e" > /etc/pgpool2/pcp.conf
+echo "localhost:9898:pgpool:123456" > ~/.pcppass
+chmod 600 ~/.pcppass
+
+postgres-master:
+su postgres
+export PATH=/usr/lib/postgresql/14/bin:$PATH
+pg_ctl -D /var/lib/postgresql/limited_space/database promote
+
+pgpool-client:
+pcp_attach_node -U pgpool -h localhost -p 9898 -n 0 -w
+pcp_detach_node -U pgpool -h localhost -p 9898 -n 1 -w
+
+postgres-standby:
+su postgres
+export PATH=/usr/lib/postgresql/14/bin:$PATH
+pg_ctl -D /var/lib/postgresql/database stop -m fast
+rm -rf /var/lib/postgresql/database/*
+PGPASSWORD=123 pg_basebackup -h postgres-master -p 5433 -U replicator \
+    -D /var/lib/postgresql/database -P -v -R --wal-method=stream \
+    -C -S replica_slot_back
+pg_ctl -D /var/lib/postgresql/database start
+
+pgpool-client:
+pcp_attach_node -U pgpool -h localhost -p 9898 -n 1 -w
+
+
+* export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

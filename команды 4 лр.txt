@@ -1,0 +1,62 @@
+# cd rshd-4/lab4
+# docker compose build
+
+docker compose down -v #если были запущены
+docker compose up -d
+
+docker cp master_setup.sh postgres-master:/tmp/
+docker exec -it postgres-master bash -c "chmod +x /tmp/master_setup.sh && /tmp/master_setup.sh"
+
+docker exec postgres-master pg_isready -p 5433
+# Должно вернуть: /var/run/postgresql:5433 - accepting connections
+docker exec postgres-master psql -U postgres -p 5433 -c "SELECT pg_is_in_recovery();"
+# Должно вернуть: f (false) - значит это master
+
+docker cp standby_setup.sh postgres-standby:/tmp/
+docker exec -it postgres-standby bash -c "chmod +x /tmp/standby_setup.sh && su postgres -c '/tmp/standby_setup.sh'"
+
+docker exec postgres-master psql -U postgres -p 5433 -c "SELECT * FROM pg_stat_replication;"
+# Должна быть строка с информацией о подключённом standby
+docker exec postgres-standby psql -U postgres -p 5433 -c "SELECT pg_is_in_recovery();"
+# Должно вернуть: t (true) - значит это standby
+
+docker cp pgpool-setup.sh pgpool-client:/tmp/
+docker exec -i pgpool-client bash /tmp/pgpool-setup.sh
+docker cp createTables.sql pgpool-client:/tmp/
+docker exec -i pgpool-client psql -h pgpool-client -U buddy -d postgres -f /tmp/createTables.sql
+# Ввожу пароль 123 для buddy
+
+# docker exec postgres-master psql -U buddy -p 5433 -d postgres -c "SELECT * FROM orders;"
+# docker exec postgres-standby psql -U buddy -p 5433 -d postgres -c "SELECT * FROM orders;"
+# docker exec postgres-master psql -U buddy -p 5433 -d postgres -c "SELECT * FROM products;"
+# docker exec postgres-standby psql -U buddy -p 5433 -d postgres -c "SELECT * FROM products;"
+# docker exec postgres-master psql -U buddy -p 5433 -d postgres -c "INSERT INTO orders (customer_name, total_amount) VALUES ('Customer 3', 300.25);"
+# docker exec postgres-standby psql -U buddy -p 5433 -d postgres -c "INSERT INTO orders (customer_name, total_amount) VALUES ('Customer 4', 400.40);"
+# последнее выдаст ошибку так как standby read-only
+docker exec -e PGPASSWORD=123 pgpool-client psql -h pgpool-client -U buddy -d postgres -c "SELECT * FROM orders;"
+
+docker cp 2_step.sh postgres-master:/tmp/
+docker exec -it postgres-master bash -c "chmod +x /tmp/2_step.sh && /tmp/2_step.sh"
+
+# Ручной failover (а мб это и не надо, просто надо 2 раза ввести SELECT (проверь в следующий раз
+docker exec postgres-standby bash -c "
+  su postgres -c '
+    export PATH=/usr/lib/postgresql/14/bin:\$PATH
+    pg_ctl -D /var/lib/postgresql/database promote
+  '
+"
+
+# проверка работы клиента на чтение/запись
+docker exec -e PGPASSWORD=123 pgpool-client psql -h pgpool-client -U buddy -d postgres -c "SELECT * FROM orders;"
+docker exec -e PGPASSWORD=123 pgpool-client psql -h pgpool-client -U buddy -d postgres -c "INSERT INTO orders (customer_name, total_amount) VALUES ('Customer 4', 400.40);"
+docker exec -e PGPASSWORD=123 pgpool-client psql -h pgpool-client -U buddy -d postgres -c "SELECT * FROM orders;"
+
+docker cp 3_step.sh postgres-master:/tmp/
+docker exec -it postgres-master bash -c "chmod +x /tmp/3_step.sh && /tmp/3_step.sh"
+
+chmod +x /tmp/4_step.sh && /tmp/4_step.sh
+
+docker exec postgres-master psql -U buddy -p 5433 -d postgres -c "INSERT INTO orders (customer_name, total_amount) VALUES ('Customer 3', 300.25);"
+docker exec postgres-standby psql -U buddy -p 5433 -d postgres -c "INSERT INTO orders (customer_name, total_amount) VALUES ('Customer 4', 400.25);"
+docker exec postgres-master psql -U buddy -p 5433 -d postgres -c "SELECT * FROM orders;"
+docker exec postgres-standby psql -U buddy -p 5433 -d postgres -c "SELECT * FROM orders;"
